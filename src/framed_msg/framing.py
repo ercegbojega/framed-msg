@@ -8,8 +8,11 @@ file/socket specifics: they only need an object with a `.read(n)` method
 (an open binary file, io.BytesIO, or socket.makefile("rb")).
 """
 
+import struct
 from collections.abc import Iterator
 from typing import BinaryIO
+
+_HEADER = struct.Struct(">H")  # unsigned 16-bit, big-endian
 
 HEADER_SIZE = 2
 MIN_PAYLOAD = 1
@@ -33,7 +36,17 @@ def read_exact(stream: BinaryIO, n: int) -> bytes:
 
     Returns fewer than n bytes only at end of stream.
     """
-    raise NotImplementedError
+    chunks: list[bytes] = []
+    remaining = n
+    while remaining > 0:
+        # read() may legally return fewer bytes than asked (sockets, pipes),
+        # so keep asking; an empty result means the stream has ended.
+        chunk = stream.read(remaining)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
 
 
 def read_frame(stream: BinaryIO, offset: int = 0) -> bytes | None:
@@ -43,14 +56,45 @@ def read_frame(stream: BinaryIO, offset: int = 0) -> bytes | None:
     Raises FrameError for: truncated header, length 0, length > MAX_PAYLOAD,
     truncated payload.
     """
-    raise NotImplementedError
+    header = read_exact(stream, HEADER_SIZE)
+    if not header:
+        return None
+    if len(header) < HEADER_SIZE:
+        raise FrameError(
+            f"truncated header: got {len(header)} of {HEADER_SIZE} bytes", offset
+        )
+
+    (length,) = _HEADER.unpack(header)
+    # Validate before reading the payload: a bad length means the stream is
+    # out of sync, and we must not trust it to decide how much to consume.
+    if length < MIN_PAYLOAD:
+        raise FrameError(f"invalid length {length}: payload must not be empty", offset)
+    if length > MAX_PAYLOAD:
+        raise FrameError(
+            f"invalid length {length}: exceeds maximum of {MAX_PAYLOAD}", offset
+        )
+
+    payload = read_exact(stream, length)
+    if len(payload) < length:
+        raise FrameError(
+            f"truncated payload: got {len(payload)} of {length} bytes", offset
+        )
+    return payload
 
 
 def iter_frames(stream: BinaryIO) -> Iterator[bytes]:
     """Yield payloads until a clean end of stream; FrameError propagates."""
-    raise NotImplementedError
+    offset = 0
+    while (payload := read_frame(stream, offset)) is not None:
+        yield payload
+        offset += HEADER_SIZE + len(payload)
 
 
 def encode_frame(payload: bytes) -> bytes:
     """Return header + payload. Raises ValueError if the length is out of range."""
-    raise NotImplementedError
+    length = len(payload)
+    if not MIN_PAYLOAD <= length <= MAX_PAYLOAD:
+        raise ValueError(
+            f"payload length {length} out of range {MIN_PAYLOAD}..{MAX_PAYLOAD}"
+        )
+    return _HEADER.pack(length) + payload
