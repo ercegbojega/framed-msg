@@ -10,8 +10,8 @@ frameovima (2-bajtna unsigned big-endian duljina + ISO-8859-2 payload od
 1–4096 bajtova), validira cijelu datoteku i šalje frameove serveru. Server
 dekodira svaki payload iz ISO-8859-2, dodaje ga kao jedan UTF-8 redak (krajevi
 redova `\n`) u izlaznu datoteku i, ako je baza konfigurirana, sprema ga i kao
-redak u PostgreSQL, razvrstan kao transakcija, kontrolna poruka ili neparsirana
-poruka.
+redak u PostgreSQL, razvrstan kao transakcija, kontrolna poruka (`END` ili
+`KRAJ`) ili neparsirana poruka.
 
 ## Preduvjeti
 
@@ -138,7 +138,9 @@ Bez `DB_DSN` (i bez `--db-dsn`) server piše samo u izlaznu datoteku.
 ### 3. Server
 
 Server i klijent pokreću se u **dva odvojena terminala**, svaki s aktiviranim
-venvom. Server ostaje pokrenut dok ga ne zaustaviš s Ctrl+C.
+venvom. Server ostaje pokrenut dok ga ne zaustaviš s Ctrl+C. Na Ctrl+C prestaje
+primati nove konekcije, čeka da aktivne završe (najviše idle timeout) i tek onda
+zatvara izlaznu datoteku i konekciju s bazom.
 
 Terminal 1, bilo koji terminal (ista naredba u PowerShellu, CMD-u i bashu),
 nakon što ondje postaviš `DB_DSN` ako želiš bazu:
@@ -155,7 +157,7 @@ Logovi idu na stderr.
 | `--port`         | `SERVER_PORT`       | `9000`       | TCP port, 0–65535; `0` znači da OS odabere slobodan port (logira se pri startu). |
 | `--output`       | –                   | `output.txt` | Izlazna datoteka. Otvara se za dodavanje: postojeći sadržaj ostaje. |
 | `--db-dsn`       | `DB_DSN`            | nije zadan   | Connection string za PostgreSQL. Ako je zadan, svaka poruka se upisuje i u `received_message`. |
-| `--idle-timeout` | `IDLE_TIMEOUT`      | `30`         | Sekunde bez ikakvih podataka nakon kojih se konekcija zatvara; mora biti > 0. |
+| `--idle-timeout` | `IDLE_TIMEOUT`      | `30`         | Sekunde bez ikakvih podataka nakon kojih se konekcija zatvara; ujedno najdulje čekanje aktivnih konekcija na Ctrl+C. Mora biti > 0. |
 
 Izlazni kodovi:
 
@@ -178,18 +180,19 @@ framed-client --input samples/sample-input-hr.bin
 | `--host`    | –                   | `127.0.0.1` | Adresa servera. |
 | `--port`    | `SERVER_PORT`       | `9000`      | Port servera, 1–65535. |
 | `--input`   | –                   | (obavezno)  | Datoteka s frameovima za slanje. |
-| `--timeout` | –                   | `5.0`       | Timeout socketa u sekundama za spajanje i za svako slanje. |
+| `--timeout` | –                   | `5.0`       | Timeout socketa u sekundama za spajanje i za svako slanje; mora biti > 0. |
 
 Klijent čita i validira cijelu datoteku prije spajanja: svaki frame mora biti
-ispravan i nijedna poruka ne smije sadržavati CR ili LF. Ako išta nije
-ispravno, ništa se ne šalje.
+ispravan i nijedna poruka ne smije sadržavati kontrolni znak (`0x00–0x1F`,
+`0x7F`, `0x80–0x9F`, uključujući CR i LF). Ako išta nije ispravno, ništa se ne
+šalje.
 
 Izlazni kodovi:
 
 | Kod | Značenje |
 |-----|----------|
 | 0   | Svi frameovi poslani. Prazna datoteka također završava s 0 (logira se upozorenje, nema spajanja). |
-| 1   | Neispravan frame ili poruka s CR/LF u ulaznoj datoteci, ili se ulazna datoteka ne može pročitati. |
+| 1   | Neispravan frame ili poruka s kontrolnim znakom (npr. CR/LF, NUL) u ulaznoj datoteci, ili se ulazna datoteka ne može pročitati. |
 | 2   | Ne može se spojiti na server ili mu slati, ili su argumenti naredbenog retka neispravni. |
 
 ## Primjer
@@ -262,7 +265,7 @@ ruff check .
 ```
 src/framed_msg/
   framing.py   format framea: čitanje, validacija, kodiranje (dijele ga klijent i server)
-  codec.py     dekodiranje iz ISO-8859-2, odbija CR/LF u payloadu
+  codec.py     dekodiranje iz ISO-8859-2, odbija kontrolne znakove u payloadu
   storage.py   razvrstavanje poruka, FileSink, PostgresSink
   server.py    višenitni TCP server (framed-server)
   client.py    TCP klijent (framed-client)

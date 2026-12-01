@@ -10,7 +10,8 @@ frames (2-byte unsigned big-endian length + ISO-8859-2 payload of 1–4096 bytes
 validates the whole file and sends the frames to the server. The server decodes
 each payload from ISO-8859-2, appends it as one UTF-8 line (`\n` line endings) to
 an output file and, if a database is configured, also stores it as a row in
-PostgreSQL, classified as a transaction, a control message or an unparsed message.
+PostgreSQL, classified as a transaction, a control message (`END` or `KRAJ`) or
+an unparsed message.
 
 ## Requirements
 
@@ -138,7 +139,9 @@ Without `DB_DSN` (and without `--db-dsn`) the server only writes the output file
 ### 3. Server
 
 The server and the client run in **two separate terminals**, each with the venv
-activated. The server keeps running until you stop it with Ctrl+C.
+activated. The server keeps running until you stop it with Ctrl+C. On Ctrl+C it
+stops accepting new connections, waits for active ones to finish (at most the
+idle timeout) and only then closes the output file and the database connection.
 
 Terminal 1, any terminal (same command in PowerShell, CMD and bash), after
 setting `DB_DSN` there if you want the database:
@@ -155,7 +158,7 @@ Logs go to stderr.
 | `--port`         | `SERVER_PORT`  | `9000`       | TCP port, 0–65535; `0` lets the OS pick a free port (logged at start). |
 | `--output`       | –              | `output.txt` | Output file. Opened in append mode: existing content is kept. |
 | `--db-dsn`       | `DB_DSN`       | not set      | PostgreSQL connection string. If set, every message is also inserted into `received_message`. |
-| `--idle-timeout` | `IDLE_TIMEOUT` | `30`         | Seconds without any data after which a connection is closed; must be > 0. |
+| `--idle-timeout` | `IDLE_TIMEOUT` | `30`         | Seconds without any data after which a connection is closed; also the longest wait for active connections on Ctrl+C. Must be > 0. |
 
 Exit codes:
 
@@ -178,18 +181,19 @@ framed-client --input samples/sample-input-hr.bin
 | `--host`    | –             | `127.0.0.1` | Server address. |
 | `--port`    | `SERVER_PORT` | `9000`      | Server port, 1–65535. |
 | `--input`   | –             | (required)  | File with frames to send. |
-| `--timeout` | –             | `5.0`       | Socket timeout in seconds for connecting and for each send. |
+| `--timeout` | –             | `5.0`       | Socket timeout in seconds for connecting and for each send; must be > 0. |
 
 The client reads and validates the whole file before connecting: every frame must
-be well-formed and no message may contain CR or LF. If anything is invalid,
-nothing is sent.
+be well-formed and no message may contain a control character (`0x00–0x1F`,
+`0x7F`, `0x80–0x9F`, including CR and LF). If anything is invalid, nothing is
+sent.
 
 Exit codes:
 
 | Code | Meaning |
 |------|---------|
 | 0    | All frames sent. An empty file also exits with 0 (warning logged, no connection made). |
-| 1    | Invalid frame or a message with CR/LF in the input file, or the input file cannot be read. |
+| 1    | Invalid frame or a message with a control character (e.g. CR/LF, NUL) in the input file, or the input file cannot be read. |
 | 2    | Cannot connect to or send to the server, or invalid command-line arguments. |
 
 ## Example
@@ -262,7 +266,7 @@ ruff check .
 ```
 src/framed_msg/
   framing.py   frame format: read, validate, encode (shared by client and server)
-  codec.py     ISO-8859-2 decoding, rejects CR/LF in payload
+  codec.py     ISO-8859-2 decoding, rejects control characters in payload
   storage.py   message classification, FileSink, PostgresSink
   server.py    threaded TCP server (framed-server)
   client.py    TCP client (framed-client)
