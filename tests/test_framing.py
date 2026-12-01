@@ -1,4 +1,4 @@
-"""Unit tests for framing.py — no network, no database."""
+"""Unit testovi za framing.py — bez mreže i baze."""
 
 import io
 from pathlib import Path
@@ -18,7 +18,7 @@ SAMPLES = Path(__file__).resolve().parent.parent / "samples"
 
 
 class OneByteStream:
-    """Stream whose read() returns at most 1 byte, like a slow socket."""
+    """Stream čiji read() vraća najviše 1 bajt, poput sporog socketa."""
 
     def __init__(self, data: bytes) -> None:
         self._buf = io.BytesIO(data)
@@ -60,7 +60,7 @@ def test_length_over_max_rejected_before_reading_payload():
     stream = io.BytesIO(b"\x10\x01" + b"x" * 4097)
     with pytest.raises(FrameError, match="invalid length 4097"):
         read_frame(stream)
-    # Only the header was consumed; the payload was never read.
+    # Pročitano je samo zaglavlje; payload se nije čitao.
     assert stream.tell() == 2
 
 
@@ -80,7 +80,7 @@ def test_empty_input_yields_nothing():
 
 
 def test_error_offset_points_at_bad_frame():
-    # Two good frames (5 + 4 bytes), then a truncated one starting at byte 9.
+    # Dva ispravna framea (5 + 4 bajta), zatim odrezan frame od bajta 9.
     data = b"\x00\x03END" + b"\x00\x02OK" + b"\x00\x05AB"
     with pytest.raises(FrameError) as exc_info:
         frames(data)

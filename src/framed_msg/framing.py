@@ -1,18 +1,17 @@
-"""Wire protocol: 2-byte unsigned big-endian length + payload (1..4096 bytes).
+"""Protokol: 2-bajtna unsigned big-endian duljina + payload (1..4096 bajtova).
 
-This module is the only place that knows the frame format. Both the client
-(reading a file) and the server (reading a socket) use it.
+Ovaj modul je jedino mjesto koje poznaje format framea. Koriste ga i klijent
+(čita datoteku) i server (čita socket).
 
-TODO (Patrik): implement the functions below. Keep them free of any
-file/socket specifics: they only need an object with a `.read(n)` method
-(an open binary file, io.BytesIO, or socket.makefile("rb")).
+Funkcije ne ovise o datoteci ni socketu: trebaju samo objekt s metodom
+`.read(n)` (otvorena binarna datoteka, io.BytesIO ili socket.makefile("rb")).
 """
 
 import struct
 from collections.abc import Iterator
 from typing import BinaryIO
 
-_HEADER = struct.Struct(">H")  # unsigned 16-bit, big-endian
+_HEADER = struct.Struct(">H")  # unsigned 16-bitni, big-endian
 
 HEADER_SIZE = 2
 MIN_PAYLOAD = 1
@@ -20,10 +19,10 @@ MAX_PAYLOAD = 4096
 
 
 class FrameError(Exception):
-    """Raised for a malformed or truncated frame.
+    """Baca se za neispravan ili odrezan frame.
 
-    `offset` is the byte offset in the stream where the bad frame starts,
-    so error messages can point at the exact spot.
+    `offset` je pozicija (u bajtovima) u streamu na kojoj počinje loš frame,
+    tako da poruka greške može pokazati točno mjesto.
     """
 
     def __init__(self, message: str, offset: int) -> None:
@@ -32,15 +31,15 @@ class FrameError(Exception):
 
 
 def read_exact(stream: BinaryIO, n: int) -> bytes:
-    """Read up to n bytes, looping until n bytes arrive or the stream ends.
+    """Čita do n bajtova, u petlji dok ne stigne n bajtova ili stream ne završi.
 
-    Returns fewer than n bytes only at end of stream.
+    Vraća manje od n bajtova samo na kraju streama.
     """
     chunks: list[bytes] = []
     remaining = n
     while remaining > 0:
-        # read() may legally return fewer bytes than asked (sockets, pipes),
-        # so keep asking; an empty result means the stream has ended.
+        # read() smije vratiti manje bajtova od traženog (socketi, pipeovi),
+        # pa tražimo ponovno; prazan rezultat znači da je stream završio.
         chunk = stream.read(remaining)
         if not chunk:
             break
@@ -50,11 +49,11 @@ def read_exact(stream: BinaryIO, n: int) -> bytes:
 
 
 def read_frame(stream: BinaryIO, offset: int = 0) -> bytes | None:
-    """Read one frame and return its payload.
+    """Čita jedan frame i vraća njegov payload.
 
-    Returns None on a clean end of stream (no bytes before the header).
-    Raises FrameError for: truncated header, length 0, length > MAX_PAYLOAD,
-    truncated payload.
+    Vraća None na čistom kraju streama (nijedan bajt prije zaglavlja).
+    Baca FrameError za: odrezano zaglavlje, duljinu 0, duljinu > MAX_PAYLOAD,
+    odrezan payload.
     """
     header = read_exact(stream, HEADER_SIZE)
     if not header:
@@ -65,8 +64,8 @@ def read_frame(stream: BinaryIO, offset: int = 0) -> bytes | None:
         )
 
     (length,) = _HEADER.unpack(header)
-    # Validate before reading the payload: a bad length means the stream is
-    # out of sync, and we must not trust it to decide how much to consume.
+    # Provjera prije čitanja payloada: neispravna duljina znači da stream nije
+    # sinkroniziran, pa joj ne smijemo vjerovati koliko bajtova pročitati.
     if length < MIN_PAYLOAD:
         raise FrameError(f"invalid length {length}: payload must not be empty", offset)
     if length > MAX_PAYLOAD:
@@ -83,7 +82,7 @@ def read_frame(stream: BinaryIO, offset: int = 0) -> bytes | None:
 
 
 def iter_frames(stream: BinaryIO) -> Iterator[bytes]:
-    """Yield payloads until a clean end of stream; FrameError propagates."""
+    """Vraća payloadove (yield) do čistog kraja streama; FrameError se propagira."""
     offset = 0
     while (payload := read_frame(stream, offset)) is not None:
         yield payload
@@ -91,7 +90,7 @@ def iter_frames(stream: BinaryIO) -> Iterator[bytes]:
 
 
 def encode_frame(payload: bytes) -> bytes:
-    """Return header + payload. Raises ValueError if the length is out of range."""
+    """Vraća zaglavlje + payload. Baca ValueError ako je duljina izvan raspona."""
     length = len(payload)
     if not MIN_PAYLOAD <= length <= MAX_PAYLOAD:
         raise ValueError(
