@@ -5,6 +5,8 @@ import logging
 import os
 import socket
 import socketserver
+import threading
+import time
 import uuid
 
 import psycopg
@@ -41,6 +43,9 @@ class _Server(socketserver.ThreadingTCPServer):
     ) -> None:
         self.sinks = sinks
         self.idle_timeout = idle_timeout
+        # Aktivne konekcije, za uredno gašenje (close_gracefully).
+        self._active: set[socket.socket] = set()
+        self._active_changed = threading.Condition()
         super().__init__(address, _Handler)
 
     def server_bind(self) -> None:
@@ -48,6 +53,50 @@ class _Server(socketserver.ThreadingTCPServer):
             # Mora biti postavljeno prije bind(); drugi bind na isti port tada baca OSError.
             self.socket.setsockopt(socket.SOL_SOCKET, _SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
+
+    def process_request(self, request: socket.socket, client_address: tuple[str, int]) -> None:
+        # Bilježi se ovdje, u threadu koji prihvaća konekcije, prije pokretanja handlera:
+        # tako close_gracefully ne može propustiti konekciju čiji thread još nije krenuo.
+        with self._active_changed:
+            self._active.add(request)
+        try:
+            super().process_request(request, client_address)  # pokreće thread
+        except BaseException:
+            self._remove_active(request)
+            raise
+
+    def process_request_thread(
+        self, request: socket.socket, client_address: tuple[str, int]
+    ) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._remove_active(request)
+
+    def _remove_active(self, request: socket.socket) -> None:
+        with self._active_changed:
+            self._active.discard(request)
+            self._active_changed.notify_all()
+
+    def active_connections(self) -> int:
+        with self._active_changed:
+            return len(self._active)
+
+    def close_gracefully(self, timeout: float) -> int:
+        """Prestaje primati konekcije i čeka aktivne, najviše timeout sekundi.
+
+        Poziva se nakon što serve_forever završi. Vraća broj konekcija koje su i
+        nakon toga aktivne (0 = sve su uredno završile).
+        """
+        self.server_close()  # zatvara socket koji sluša: nove konekcije se odbijaju
+        deadline = time.monotonic() + timeout
+        with self._active_changed:
+            while self._active:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._active_changed.wait(remaining)
+            return len(self._active)
 
 
 class _Handler(socketserver.StreamRequestHandler):
@@ -100,7 +149,7 @@ class _Handler(socketserver.StreamRequestHandler):
 
 def create_server(
     host: str, port: int, sinks: list[MessageSink], idle_timeout: float = 30.0
-) -> socketserver.ThreadingTCPServer:
+) -> _Server:
     """Stvara (bind + listen) server; port 0 znači da OS dodijeli slobodan port.
 
     idle_timeout: sekunde bez podataka nakon kojih se konekcija zatvara.
@@ -173,13 +222,27 @@ def main(argv: list[str] | None = None) -> int:
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        log.info("shutting down")
+        log.info(
+            "shutting down: not accepting new connections, waiting up to %ss for %d active",
+            args.idle_timeout,
+            server.active_connections(),
+        )
     finally:
-        # serve_forever je već izašao, pa shutdown() ne blokira; server_close() zatvara socket.
-        server.shutdown()
-        server.server_close()
-        for sink in sinks:
-            sink.close()
+        try:
+            # Najviše idle timeout: konekcija koja toliko šuti ionako se sama zatvara.
+            still_active = server.close_gracefully(args.idle_timeout)
+            if still_active:
+                log.warning(
+                    "%d connections still active after %ss, closing sinks anyway",
+                    still_active,
+                    args.idle_timeout,
+                )
+        finally:
+            # Sinkovi se zatvaraju tek sad, da aktivni handleri stignu upisati poruke.
+            # close() čeka lock sinka, pa se upis koji je u tijeku ne prekida napola.
+            for sink in sinks:
+                sink.close()
+    log.info("server stopped")
     return 0
 
 

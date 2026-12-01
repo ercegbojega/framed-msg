@@ -263,3 +263,55 @@ def test_client_rejects_invalid_timeout(value, capsys):
         client_main(["--input", "unused.bin", "--timeout", value])
     assert info.value.code == 2
     assert "--timeout" in capsys.readouterr().err
+
+
+def _start(sinks: list[MessageSink], idle_timeout: float = 30.0):
+    """Server u daemon threadu bez automatskog gašenja (za testove gašenja)."""
+    server = create_server("127.0.0.1", 0, sinks, idle_timeout)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, server.server_address[1]
+
+
+def _wait_active(server, n: int, timeout: float = 5) -> None:
+    deadline = time.monotonic() + timeout
+    while server.active_connections() != n:
+        if time.monotonic() >= deadline:
+            pytest.fail(f"expected {n} active connections, got {server.active_connections()}")
+        time.sleep(0.02)
+
+
+def test_graceful_shutdown_finishes_active_connection(tmp_path):
+    out = tmp_path / "out.txt"
+    sink = FileSink(out)
+    server, port = _start([sink])
+    frame = encode_frame(b"LAST")
+    try:
+        with _connect("127.0.0.1", port) as sock:
+            sock.sendall(frame[:3])  # pola framea: handler je usred čitanja
+            _wait_active(server, 1)
+
+            server.shutdown()  # kao Ctrl+C: serve_forever izlazi
+            result: list[int] = []
+            closer = threading.Thread(target=lambda: result.append(server.close_gracefully(5)))
+            closer.start()
+
+            # Nove konekcije se više ne primaju.
+            with pytest.raises(OSError):
+                _connect("127.0.0.1", port).close()
+
+            sock.sendall(frame[3:])  # aktivna konekcija smije dovršiti poruku
+        closer.join(timeout=10)
+        assert result == [0]  # sve konekcije završile prije isteka
+    finally:
+        sink.close()  # tek nakon close_gracefully, kao u main()
+    assert out.read_bytes() == b"LAST\n"
+
+
+def test_graceful_shutdown_wait_is_bounded():
+    server, port = _start([], idle_timeout=30)
+    with _connect("127.0.0.1", port):  # klijent koji samo drži konekciju
+        _wait_active(server, 1)
+        server.shutdown()
+        start = time.monotonic()
+        assert server.close_gracefully(0.5) == 1  # i dalje aktivna, ali ne čekamo dulje
+        assert time.monotonic() - start < 2
