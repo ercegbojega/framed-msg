@@ -2,6 +2,9 @@
 
 **English** | [Hrvatski](README.hr.md)
 
+> Tip: in VS Code, open the formatted preview of this file with Ctrl+Shift+V
+> (macOS: Cmd+Shift+V).
+
 A TCP client and server for length-prefixed messages. The client reads a file of
 frames (2-byte unsigned big-endian length + ISO-8859-2 payload of 1–4096 bytes),
 validates the whole file and sends the frames to the server. The server decodes
@@ -12,11 +15,49 @@ PostgreSQL, classified as a transaction, a control message or an unparsed messag
 ## Requirements
 
 - Python 3.11+
-- Docker (for PostgreSQL)
+- Docker Desktop (or Docker Engine on Linux), for PostgreSQL. Docker Desktop
+  must be **running** before `docker compose up -d`.
+
+Not needed:
+
+- A local PostgreSQL installation or the `psql` client: the database and `psql`
+  both run inside the Docker container.
+- VS Code: any terminal works.
+
+Using your own PostgreSQL instead of Docker: run `db/schema.sql` in your
+database and set `DB_DSN` to point to it (see
+[Environment variables](#2-environment-variables)).
+
+Without any database the server still works and writes only the output file,
+and the database tests are skipped.
+
+## Terminals
+
+Every command block below says which terminal it is for:
+
+- **PowerShell (Windows)**: the prompt starts with `PS`, e.g.
+  `PS C:\framed-msg>`. This is the default terminal in VS Code on Windows.
+- **CMD (Windows)**: the prompt has no `PS`, e.g. `C:\framed-msg>`.
+- **bash (Linux/macOS)**: also zsh, the default on macOS.
+
+Where a command is the same in every terminal, the block says so.
 
 ## Setup
 
-Windows (CMD):
+PowerShell (Windows):
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
+```
+
+If PowerShell says that running scripts is disabled on this system, allow
+scripts for your user once with
+`Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser`
+(as recommended in the Python `venv` documentation), then activate again.
+
+CMD (Windows):
 
 ```bat
 python -m venv .venv
@@ -24,13 +65,19 @@ python -m venv .venv
 pip install -e ".[dev]"
 ```
 
-Linux / macOS:
+`activate.bat` works only in CMD. Run in PowerShell, it does nothing and reports
+no error, so the venv silently stays inactive; use `Activate.ps1` there.
+
+bash (Linux/macOS):
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
 ```
+
+When the venv is active, the prompt starts with `(.venv)`. Activation applies
+only to the current terminal: activate it again in every new terminal.
 
 This installs two commands, `framed-server` and `framed-client` (equivalent to
 `python -m framed_msg.server` and `python -m framed_msg.client`).
@@ -42,6 +89,9 @@ The files in `samples/*.bin` are the official sample inputs from the assignment.
 ## Run
 
 ### 1. Database
+
+Any terminal (same command in PowerShell, CMD and bash), with Docker Desktop
+running:
 
 ```bash
 docker compose up -d
@@ -61,19 +111,23 @@ the container and fail with "password authentication failed".
 The code does **not** read `.env`. Configuration comes from command-line options
 or from real environment variables; `.env.example` only lists example values.
 
-PowerShell:
+Set `DB_DSN` in the terminal where you start the **server** or run **pytest**.
+It applies only to that terminal, until it is closed. The client does not need
+it.
+
+PowerShell (Windows):
 
 ```powershell
-$env:DB_DSN = "postgresql://app:app@localhost:55432/messages"
+$env:DB_DSN="postgresql://app:app@localhost:55432/messages"
 ```
 
-CMD:
+CMD (Windows):
 
 ```bat
 set DB_DSN=postgresql://app:app@localhost:55432/messages
 ```
 
-bash / zsh:
+bash (Linux/macOS):
 
 ```bash
 export DB_DSN=postgresql://app:app@localhost:55432/messages
@@ -83,11 +137,17 @@ Without `DB_DSN` (and without `--db-dsn`) the server only writes the output file
 
 ### 3. Server
 
+The server and the client run in **two separate terminals**, each with the venv
+activated. The server keeps running until you stop it with Ctrl+C.
+
+Terminal 1, any terminal (same command in PowerShell, CMD and bash), after
+setting `DB_DSN` there if you want the database:
+
 ```bash
 framed-server --output output.txt
 ```
 
-The server runs until Ctrl+C. Logs go to stderr.
+Logs go to stderr.
 
 | Option           | Env variable   | Default      | Description |
 |------------------|----------------|--------------|-------------|
@@ -105,6 +165,9 @@ Exit codes:
 | 2    | Cannot listen on the address/port, cannot connect to the database at start (the server does not start), or invalid command-line arguments. |
 
 ### 4. Client
+
+Terminal 2, any terminal (same command in PowerShell, CMD and bash), while the
+server is running in terminal 1:
 
 ```bash
 framed-client --input samples/sample-input-hr.bin
@@ -131,7 +194,7 @@ Exit codes:
 
 ## Example
 
-With the server running as above:
+With the server running in terminal 1 as above, in terminal 2 (any terminal):
 
 ```bash
 framed-client --input samples/sample-input-hr.bin
@@ -151,7 +214,9 @@ STORNO|žćčšđ|42.00|EUR
 KRAJ
 ```
 
-With `DB_DSN` set, the same three messages are stored in the database:
+With `DB_DSN` set in the server's terminal, the same three messages are stored in
+the database. To see them, in any terminal (same command in PowerShell, CMD and
+bash; `psql` runs inside the container):
 
 ```bash
 docker compose exec db psql -U app -d messages -c "SELECT seq_no, msg_kind, tx_type, tx_id, amount, currency FROM received_message ORDER BY id"
@@ -167,13 +232,16 @@ docker compose exec db psql -U app -d messages -c "SELECT seq_no, msg_kind, tx_t
 
 ## Tests
 
-Without a database (PostgreSQL tests are skipped):
+Without a database (PostgreSQL tests are skipped), any terminal with the venv
+activated (same command in PowerShell, CMD and bash):
 
 ```bash
 pytest
 ```
 
-With the database from `docker compose up -d`, set `DB_DSN` as shown above, then:
+With the database from `docker compose up -d`: set `DB_DSN` in the same terminal
+as shown in [Environment variables](#2-environment-variables), then (same
+command in PowerShell, CMD and bash):
 
 ```bash
 pytest -v
@@ -183,7 +251,7 @@ The database tests insert rows under a fresh session id or into a temporary
 `test_<uuid>` schema and remove them afterwards. Integration tests start their
 own server on a free port, so no server needs to be running.
 
-Lint:
+Lint (same command in PowerShell, CMD and bash):
 
 ```bash
 ruff check .

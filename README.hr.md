@@ -2,6 +2,9 @@
 
 [English](README.md) | **Hrvatski**
 
+> Savjet: u VS Codeu se formatirani prikaz ove datoteke otvara s Ctrl+Shift+V
+> (macOS: Cmd+Shift+V).
+
 TCP klijent i server za poruke s prefiksom duljine. Klijent čita datoteku s
 frameovima (2-bajtna unsigned big-endian duljina + ISO-8859-2 payload od
 1–4096 bajtova), validira cijelu datoteku i šalje frameove serveru. Server
@@ -13,11 +16,49 @@ poruka.
 ## Preduvjeti
 
 - Python 3.11+
-- Docker (za PostgreSQL)
+- Docker Desktop (ili Docker Engine na Linuxu), za PostgreSQL. Docker Desktop
+  mora biti **pokrenut** prije `docker compose up -d`.
+
+Nije potrebno:
+
+- Lokalna instalacija PostgreSQL-a ni `psql` klijent: i baza i `psql` rade
+  unutar Docker kontejnera.
+- VS Code: radi bilo koji terminal.
+
+Korištenje vlastitog PostgreSQL-a umjesto Dockera: izvrši `db/schema.sql` u
+svojoj bazi i postavi `DB_DSN` tako da pokazuje na nju (vidi
+[Varijable okruženja](#2-varijable-okruženja)).
+
+Bez ikakve baze server i dalje radi i piše samo u izlaznu datoteku, a testovi
+baze se preskaču.
+
+## Terminali
+
+Uz svaki blok naredbi u nastavku piše za koji je terminal:
+
+- **PowerShell (Windows)**: prompt počinje s `PS`, npr. `PS C:\framed-msg>`.
+  To je zadani terminal u VS Codeu na Windowsu.
+- **CMD (Windows)**: prompt nema `PS`, npr. `C:\framed-msg>`.
+- **bash (Linux/macOS)**: vrijedi i za zsh, zadani terminal na macOS-u.
+
+Gdje je naredba ista u svim terminalima, to piše uz blok.
 
 ## Instalacija
 
-Windows (CMD):
+PowerShell (Windows):
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
+```
+
+Ako PowerShell javi da je pokretanje skripti onemogućeno na ovom sustavu,
+jednom dopusti skripte za svog korisnika s
+`Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser`
+(kako preporučuje Pythonova dokumentacija za `venv`), pa ponovno aktiviraj.
+
+CMD (Windows):
 
 ```bat
 python -m venv .venv
@@ -25,13 +66,19 @@ python -m venv .venv
 pip install -e ".[dev]"
 ```
 
-Linux / macOS:
+`activate.bat` radi samo u CMD-u. Pokrenut u PowerShellu ne radi ništa i ne
+javlja grešku, pa venv tiho ostaje neaktivan; tamo koristi `Activate.ps1`.
+
+bash (Linux/macOS):
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
 ```
+
+Kad je venv aktivan, prompt počinje s `(.venv)`. Aktivacija vrijedi samo za
+trenutni terminal: u svakom novom terminalu aktiviraj ga ponovno.
 
 Ovo instalira dvije naredbe, `framed-server` i `framed-client` (ekvivalentne
 `python -m framed_msg.server` i `python -m framed_msg.client`).
@@ -43,6 +90,9 @@ Datoteke `samples/*.bin` službeni su primjeri ulaza iz zadatka.
 ## Pokretanje
 
 ### 1. Baza
+
+Bilo koji terminal (ista naredba u PowerShellu, CMD-u i bashu), uz pokrenut
+Docker Desktop:
 
 ```bash
 docker compose up -d
@@ -62,19 +112,22 @@ kontejneru i pala s "password authentication failed".
 Kod **ne** čita `.env`. Konfiguracija dolazi iz opcija naredbenog retka ili iz
 stvarnih varijabli okruženja; `.env.example` samo navodi primjere vrijednosti.
 
-PowerShell:
+`DB_DSN` postavi u terminalu u kojem pokrećeš **server** ili **pytest**. Vrijedi
+samo za taj terminal, dok se ne zatvori. Klijentu nije potreban.
+
+PowerShell (Windows):
 
 ```powershell
-$env:DB_DSN = "postgresql://app:app@localhost:55432/messages"
+$env:DB_DSN="postgresql://app:app@localhost:55432/messages"
 ```
 
-CMD:
+CMD (Windows):
 
 ```bat
 set DB_DSN=postgresql://app:app@localhost:55432/messages
 ```
 
-bash / zsh:
+bash (Linux/macOS):
 
 ```bash
 export DB_DSN=postgresql://app:app@localhost:55432/messages
@@ -84,11 +137,17 @@ Bez `DB_DSN` (i bez `--db-dsn`) server piše samo u izlaznu datoteku.
 
 ### 3. Server
 
+Server i klijent pokreću se u **dva odvojena terminala**, svaki s aktiviranim
+venvom. Server ostaje pokrenut dok ga ne zaustaviš s Ctrl+C.
+
+Terminal 1, bilo koji terminal (ista naredba u PowerShellu, CMD-u i bashu),
+nakon što ondje postaviš `DB_DSN` ako želiš bazu:
+
 ```bash
 framed-server --output output.txt
 ```
 
-Server radi do Ctrl+C. Logovi idu na stderr.
+Logovi idu na stderr.
 
 | Opcija           | Varijabla okruženja | Default      | Opis |
 |------------------|---------------------|--------------|------|
@@ -106,6 +165,9 @@ Izlazni kodovi:
 | 2   | Ne može slušati na adresi/portu, ne može se spojiti na bazu pri startu (server se ne pokreće) ili su argumenti naredbenog retka neispravni. |
 
 ### 4. Klijent
+
+Terminal 2, bilo koji terminal (ista naredba u PowerShellu, CMD-u i bashu), dok
+server radi u terminalu 1:
 
 ```bash
 framed-client --input samples/sample-input-hr.bin
@@ -132,7 +194,7 @@ Izlazni kodovi:
 
 ## Primjer
 
-Dok server radi kao gore:
+Dok server radi u terminalu 1 kao gore, u terminalu 2 (bilo koji terminal):
 
 ```bash
 framed-client --input samples/sample-input-hr.bin
@@ -152,7 +214,9 @@ STORNO|žćčšđ|42.00|EUR
 KRAJ
 ```
 
-Uz postavljen `DB_DSN` iste tri poruke spremaju se u bazu:
+Uz `DB_DSN` postavljen u terminalu servera iste tri poruke spremaju se u bazu.
+Za pregled, u bilo kojem terminalu (ista naredba u PowerShellu, CMD-u i bashu;
+`psql` radi unutar kontejnera):
 
 ```bash
 docker compose exec db psql -U app -d messages -c "SELECT seq_no, msg_kind, tx_type, tx_id, amount, currency FROM received_message ORDER BY id"
@@ -168,13 +232,16 @@ docker compose exec db psql -U app -d messages -c "SELECT seq_no, msg_kind, tx_t
 
 ## Testovi
 
-Bez baze (PostgreSQL testovi se preskaču):
+Bez baze (PostgreSQL testovi se preskaču), bilo koji terminal s aktiviranim
+venvom (ista naredba u PowerShellu, CMD-u i bashu):
 
 ```bash
 pytest
 ```
 
-S bazom iz `docker compose up -d` postavi `DB_DSN` kao gore, zatim:
+S bazom iz `docker compose up -d`: postavi `DB_DSN` u istom terminalu kao u
+[Varijable okruženja](#2-varijable-okruženja), zatim (ista naredba u
+PowerShellu, CMD-u i bashu):
 
 ```bash
 pytest -v
@@ -184,7 +251,7 @@ Testovi baze upisuju retke pod novim session id-jem ili u privremenu shemu
 `test_<uuid>` i nakon toga ih brišu. Integracijski testovi pokreću vlastiti
 server na slobodnom portu, pa nijedan server ne mora biti pokrenut.
 
-Lint:
+Lint (ista naredba u PowerShellu, CMD-u i bashu):
 
 ```bash
 ruff check .
