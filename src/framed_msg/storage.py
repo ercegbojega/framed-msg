@@ -1,5 +1,6 @@
-"""Parsiranje dekodiranih poruka u zapise i spremanje u izlaz (za sada datoteka)."""
+"""Parsiranje dekodiranih poruka u zapise i spremanje u izlaz (datoteka i PostgreSQL)."""
 
+import logging
 import re
 import threading
 import uuid
@@ -8,6 +9,10 @@ from decimal import Decimal
 from pathlib import Path
 from types import TracebackType
 from typing import Literal, Protocol, Self
+
+import psycopg
+
+log = logging.getLogger(__name__)
 
 RecordKind = Literal["TRANSACTION", "CONTROL", "UNPARSED"]
 
@@ -85,6 +90,69 @@ class FileSink:
     def close(self) -> None:
         with self._lock:
             self._file.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self.close()
+
+
+# Parametrizirani upit: vrijednosti idu odvojeno od SQL teksta (%s su placeholderi
+# koje popunjava psycopg/server, ne Pythonov string formatting).
+_INSERT_SQL = """
+    INSERT INTO received_message
+        (session_id, seq_no, raw_message, msg_kind, tx_type, tx_id, amount, currency)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+"""
+
+
+class PostgresSink:
+    """Sprema svaku poruku kao red u received_message; siguran za više threadova.
+
+    Jedna konekcija s autocommit=True (svaki INSERT je svoja transakcija), a Lock
+    osigurava da je u jednom trenutku koristi samo jedan thread.
+    """
+
+    def __init__(self, dsn: str, connect_timeout: int = 5) -> None:
+        # Baca psycopg.OperationalError ako se ne može spojiti; pozivatelj odlučuje što dalje.
+        self._conn = psycopg.connect(dsn, autocommit=True, connect_timeout=connect_timeout)
+        self._lock = threading.Lock()
+
+    def write(self, session_id: uuid.UUID, seq_no: int, text: str) -> None:
+        record = parse_record(text)
+        params = (
+            session_id,
+            seq_no,
+            text,
+            record.kind,
+            record.tx_type,
+            record.tx_id,
+            record.amount,
+            record.currency,
+        )
+        try:
+            with self._lock:
+                self._conn.execute(_INSERT_SQL, params)
+        except psycopg.Error as exc:
+            # Ne bacamo dalje: poruka je već u datoteci, a klijentova konekcija ne smije
+            # pasti zbog baze. Red za ovu poruku u bazi nedostaje i to se vidi u logu.
+            log.error(
+                "session %s seq %d: database insert failed: %s: %s",
+                session_id,
+                seq_no,
+                type(exc).__name__,
+                exc,
+            )
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
 
     def __enter__(self) -> Self:
         return self

@@ -1,14 +1,17 @@
-"""Testovi za codec.py i storage.py — dekodiranje, parsiranje zapisa i FileSink."""
+"""Testovi za codec.py i storage.py — dekodiranje, parsiranje zapisa, FileSink i PostgresSink."""
 
+import logging
+import os
 import uuid
 from decimal import Decimal
 from pathlib import Path
 
+import psycopg
 import pytest
 
 from framed_msg.codec import decode_payload
 from framed_msg.framing import iter_frames
-from framed_msg.storage import FileSink, ParsedRecord, parse_record
+from framed_msg.storage import FileSink, ParsedRecord, PostgresSink, parse_record
 
 SAMPLES = Path(__file__).resolve().parent.parent / "samples"
 
@@ -89,3 +92,48 @@ def test_file_sink_rejects_line_break(tmp_path):
     with FileSink(tmp_path / "out.txt") as sink:
         with pytest.raises(ValueError, match=f"session {sid}, seq 7"):
             sink.write(sid, 7, "A\nB")
+
+
+@pytest.fixture
+def pg_dsn():
+    dsn = os.environ.get("DB_DSN")
+    if not dsn:
+        pytest.skip("DB_DSN not set, skipping PostgreSQL test")
+    return dsn
+
+
+def test_postgres_sink_inserts_rows(pg_dsn, caplog):
+    session_id = uuid.uuid4()  # svježi session da test ne ovisi o postojećim redovima
+    try:
+        with PostgresSink(pg_dsn) as sink:
+            sink.write(session_id, 1, "PLAĆANJE|Ž1|-12.50|EUR")
+            sink.write(session_id, 2, "KRAJ")
+            sink.write(session_id, 3, "a|b")
+            # Duplikat (session_id, seq_no) krši UNIQUE: mora se samo logirati, ne baciti.
+            with caplog.at_level(logging.ERROR, logger="framed_msg.storage"):
+                sink.write(session_id, 3, "ponovno")
+            # Konekcija je i nakon greške upotrebljiva (autocommit, nema prekinute transakcije).
+            sink.write(session_id, 4, "END")
+
+        assert any(
+            f"session {session_id} seq 3" in r.getMessage() and "UniqueViolation" in r.getMessage()
+            for r in caplog.records
+        )
+
+        with psycopg.connect(pg_dsn) as conn:
+            rows = conn.execute(
+                "SELECT seq_no, raw_message, msg_kind, tx_type, tx_id, amount, currency"
+                " FROM received_message WHERE session_id = %s ORDER BY seq_no",
+                (session_id,),
+            ).fetchall()
+        assert rows == [
+            (1, "PLAĆANJE|Ž1|-12.50|EUR", "TRANSACTION", "PLAĆANJE", "Ž1",
+             Decimal("-12.50"), "EUR"),
+            (2, "KRAJ", "CONTROL", None, None, None, None),
+            (3, "a|b", "UNPARSED", None, None, None, None),
+            (4, "END", "CONTROL", None, None, None, None),
+        ]
+        assert isinstance(rows[0][5], Decimal)  # NUMERIC se vraća kao Decimal, ne float
+    finally:
+        with psycopg.connect(pg_dsn, autocommit=True) as conn:
+            conn.execute("DELETE FROM received_message WHERE session_id = %s", (session_id,))

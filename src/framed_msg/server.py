@@ -6,9 +6,11 @@ import os
 import socketserver
 import uuid
 
+import psycopg
+
 from framed_msg.codec import decode_payload
 from framed_msg.framing import FrameError, iter_frames
-from framed_msg.storage import FileSink, MessageSink
+from framed_msg.storage import FileSink, MessageSink, PostgresSink
 
 log = logging.getLogger(__name__)
 
@@ -116,11 +118,21 @@ def main(argv: list[str] | None = None) -> int:
 
     logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
 
-    if args.db_dsn:
-        # DSN se ne logira jer sadrži lozinku.
-        log.info("database sink not implemented yet, ignoring --db-dsn")
-
+    # Redoslijed je bitan: datoteka prva, pa baza (vidi PostgresSink.write).
     sinks: list[MessageSink] = [FileSink(args.output)]
+    if args.db_dsn:
+        try:
+            sinks.append(PostgresSink(args.db_dsn))
+        except psycopg.Error as exc:
+            # DSN se ne logira jer sadrži lozinku; psycopg u poruci navodi host i port.
+            log.error("cannot connect to database, server not started: %s", exc)
+            for sink in sinks:
+                sink.close()
+            return 2
+        log.info("database sink enabled")
+    else:
+        log.info("no --db-dsn / DB_DSN given, database sink disabled")
+
     try:
         server = create_server(args.host, args.port, sinks, args.idle_timeout)
     except OSError as exc:

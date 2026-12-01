@@ -6,7 +6,7 @@ services:
       POSTGRES_PASSWORD: app
       POSTGRES_DB: messages
     ports:
-      - "5432:5432"
+      - "55432:5432"  # 55432 na hostu: 5432-5434 zauzimaju lokalne PostgreSQL instalacije
     volumes:
       - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
     healthcheck:
