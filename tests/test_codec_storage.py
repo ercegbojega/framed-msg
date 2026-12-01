@@ -37,6 +37,31 @@ def test_line_break_rejected(payload):
         decode_payload(payload)
 
 
+def test_nul_rejected_with_position():
+    # PostgreSQL ne prima NUL u TEXT: bez ove provjere poruka bi bila u datoteci, a ne u bazi.
+    with pytest.raises(ValueError, match=r"control character 0x00 \(NUL\) at payload byte 3"):
+        decode_payload(b"ABC\x00D")
+
+
+def test_nel_rejected():
+    # 0x85 je u ISO-8859-2 C1 znak NEL; str.splitlines() ga vidi kao prijelom retka.
+    expected = r"control character 0x85 \(NEL, next line\) at payload byte 1"
+    with pytest.raises(ValueError, match=expected):
+        decode_payload(b"A\x85B")
+
+
+@pytest.mark.parametrize("code", [0x01, 0x09, 0x0B, 0x1E, 0x1F, 0x7F, 0x80, 0x9F])
+def test_other_control_characters_rejected(code):
+    with pytest.raises(ValueError, match=f"control character 0x{code:02X}"):
+        decode_payload(b"A" + bytes([code]) + b"B")
+
+
+@pytest.mark.parametrize("code", [0x20, 0x7E, 0xA0, 0xFF])
+def test_boundary_printable_bytes_accepted(code):
+    # 0x20 razmak, 0x7E ~, 0xA0 NBSP, 0xFF točka iznad (˙): prvi/zadnji izvan zabranjenih raspona.
+    assert decode_payload(bytes([code])) == bytes([code]).decode("iso-8859-2")
+
+
 def test_sample_hr_matches_expected():
     with (SAMPLES / "sample-input-hr.bin").open("rb") as f:
         lines = [decode_payload(p) for p in iter_frames(f)]
