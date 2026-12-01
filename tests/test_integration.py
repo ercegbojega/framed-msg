@@ -254,3 +254,12 @@ def test_server_exits_when_db_unreachable(tmp_path, db_host):
     assert "server not started" in result.stderr
     assert "secret" not in result.stderr  # lozinka se ne logira
     assert elapsed < 2 * CONNECT_TIMEOUT + 3  # cilj: ~10 s i u najgorem slučaju
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "abc"])
+def test_client_rejects_invalid_timeout(value, capsys):
+    # argparse greška (exit 2) umjesto tracebacka; ništa se ne šalje ni ne čita.
+    with pytest.raises(SystemExit) as info:
+        client_main(["--input", "unused.bin", "--timeout", value])
+    assert info.value.code == 2
+    assert "--timeout" in capsys.readouterr().err

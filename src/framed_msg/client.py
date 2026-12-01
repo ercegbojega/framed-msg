@@ -59,6 +59,16 @@ def _port(value: str) -> int:
     return port
 
 
+def _positive_seconds(value: str) -> float:
+    # Isto pravilo kao --idle-timeout na serveru. Bez provjere: 0 bi socket prebacio u
+    # neblokirajući način, a negativna vrijednost završila bi tracebackom (ValueError).
+    seconds = float(value)
+    # "not >" umjesto "<=" da bi se odbio i NaN.
+    if not seconds > 0:
+        raise argparse.ArgumentTypeError(f"timeout must be > 0 seconds, got {value}")
+    return seconds
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Send a framed message file to the server.")
     parser.add_argument("--host", default="127.0.0.1")
@@ -66,7 +76,12 @@ def main(argv: list[str] | None = None) -> int:
     # SERVER_PORT prijavi kao uredna greška argumenta.
     parser.add_argument("--port", type=_port, default=os.environ.get("SERVER_PORT", "9000"))
     parser.add_argument("--input", type=Path, required=True)
-    parser.add_argument("--timeout", type=float, default=5.0)
+    parser.add_argument(
+        "--timeout",
+        type=_positive_seconds,
+        default=5.0,
+        help="socket timeout in seconds for connecting and for each send",
+    )
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
