@@ -16,5 +16,7 @@ Ovo je zadatak za razgovor za posao. Patrik mora razumjeti i znati obraniti svak
 - Poruke grešaka moraju reći što je krivo i gdje (offset ili session/seq).
 
 ## Komunikacija
-- Objašnjenja na hrvatskom, kod i komentari na engleskom.
-- Commit poruke na engleskom, kratke, u imperativu.
+- Objašnjenja na hrvatskom.
+- Komentari i docstringovi u kodu na hrvatskom.
+- Imena varijabli, funkcija, klasa i poruke u logovima ostaju na engleskom.
+- Commit poruke na hrvatskom, kratke, u prošlom vremenu (npr. 'Dodano ...').

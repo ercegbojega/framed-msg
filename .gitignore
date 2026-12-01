@@ -6,5 +6,6 @@ venv/
 .pytest_cache/
 .ruff_cache/
 .env
+.claude/settings.local.json
 output*.txt
 !samples/expected-*.txt
