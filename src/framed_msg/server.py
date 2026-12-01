@@ -3,6 +3,7 @@
 import argparse
 import logging
 import os
+import socket
 import socketserver
 import uuid
 
@@ -17,8 +18,16 @@ log = logging.getLogger(__name__)
 LOG_FORMAT = "%(asctime)s %(levelname)s server: %(message)s"
 
 
+# Postoji samo na Windowsu.
+_SO_EXCLUSIVEADDRUSE: int | None = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+
+
 class _Server(socketserver.ThreadingTCPServer):
-    allow_reuse_address = True  # brzi restart bez čekanja da port izađe iz TIME_WAIT
+    # SO_REUSEADDR na Linuxu/macOS-u: brzi restart bez čekanja da port izađe iz
+    # TIME_WAIT, a bind na port koji netko već sluša i dalje ne uspije. Na Windowsu
+    # SO_REUSEADDR dopušta da se drugi proces veže na već zauzet port, pa ga tamo
+    # ne koristimo, nego SO_EXCLUSIVEADDRUSE (vidi server_bind).
+    allow_reuse_address = _SO_EXCLUSIVEADDRUSE is None
     daemon_threads = True  # visi li klijent, ne blokira gašenje procesa
 
     def __init__(
@@ -27,6 +36,12 @@ class _Server(socketserver.ThreadingTCPServer):
         self.sinks = sinks
         self.idle_timeout = idle_timeout
         super().__init__(address, _Handler)
+
+    def server_bind(self) -> None:
+        if _SO_EXCLUSIVEADDRUSE is not None:
+            # Mora biti postavljeno prije bind(); drugi bind na isti port tada baca OSError.
+            self.socket.setsockopt(socket.SOL_SOCKET, _SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 class _Handler(socketserver.StreamRequestHandler):

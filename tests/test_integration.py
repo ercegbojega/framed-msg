@@ -18,6 +18,7 @@ from psycopg.conninfo import make_conninfo
 from framed_msg.client import send_file
 from framed_msg.framing import encode_frame
 from framed_msg.server import create_server
+from framed_msg.server import main as server_main
 from framed_msg.storage import FileSink, MessageSink, PostgresSink
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -125,6 +126,23 @@ def test_truncated_frame_at_disconnect(running_server):
         sock.sendall(encode_frame(b"NEXT"))
 
     assert wait_for_lines(out, 1) == b"NEXT\n"
+
+
+def test_port_in_use_is_rejected(running_server, tmp_path, monkeypatch):
+    """Drugi server na zauzetom portu mora pasti (na Windowsu je SO_REUSEADDR to dopuštao)."""
+    host, port, out = running_server
+
+    with pytest.raises(OSError):
+        create_server(host, port, [])
+
+    monkeypatch.delenv("DB_DSN", raising=False)  # bez baze: provjeravamo samo bind
+    second_out = tmp_path / "second.txt"
+    assert server_main(["--host", host, "--port", str(port), "--output", str(second_out)]) == 2
+
+    # Prvi server i dalje prima poruke.
+    with _connect(host, port) as sock:
+        sock.sendall(encode_frame(b"STILL-HERE"))
+    assert wait_for_lines(out, 1) == b"STILL-HERE\n"
 
 
 @pytest.fixture
