@@ -1,0 +1,175 @@
+"""Integracijski testovi: pravi TCP server u threadu, izlaz u datoteku i bazu."""
+
+import os
+import socket
+import threading
+import time
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from decimal import Decimal
+from pathlib import Path
+
+import psycopg
+import pytest
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+
+from framed_msg.client import send_file
+from framed_msg.framing import encode_frame
+from framed_msg.server import create_server
+from framed_msg.storage import FileSink, MessageSink, PostgresSink
+
+ROOT = Path(__file__).resolve().parent.parent
+SAMPLES = ROOT / "samples"
+SCHEMA_SQL = ROOT / "db" / "schema.sql"
+
+SOCKET_TIMEOUT = 5.0
+
+
+@contextmanager
+def _serve(sinks: list[MessageSink]) -> Iterator[tuple[str, int]]:
+    """Pokreće server na slobodnom portu u daemon threadu; na izlazu ga gasi i zatvara sinkove."""
+    server = create_server("127.0.0.1", 0, sinks)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        host, port = server.server_address[:2]
+        yield host, port
+    finally:
+        server.shutdown()  # čeka da serve_forever izađe
+        server.server_close()
+        thread.join(timeout=SOCKET_TIMEOUT)
+        for sink in sinks:
+            sink.close()
+
+
+@pytest.fixture
+def running_server(tmp_path):
+    out = tmp_path / "out.txt"
+    with _serve([FileSink(out)]) as (host, port):
+        yield host, port, out
+
+
+def wait_for_lines(path: Path, n: int, timeout: float = 5) -> bytes:
+    """Čeka (polling svakih 50 ms) da datoteka ima barem n linija; vraća njen sadržaj."""
+    deadline = time.monotonic() + timeout
+    while True:
+        data = path.read_bytes() if path.exists() else b""
+        if data.count(b"\n") >= n:
+            return data
+        if time.monotonic() >= deadline:
+            pytest.fail(f"{path}: expected {n} lines within {timeout}s, got {data!r}")
+        time.sleep(0.05)
+
+
+def _connect(host: str, port: int) -> socket.socket:
+    return socket.create_connection((host, port), timeout=SOCKET_TIMEOUT)
+
+
+def _expected(name: str) -> bytes:
+    return (SAMPLES / f"expected-{name}.txt").read_bytes()
+
+
+def test_client_to_server_ascii(running_server):
+    host, port, out = running_server
+    send_file(host, port, SAMPLES / "sample-input-ascii.bin")
+    assert wait_for_lines(out, 3) == _expected("ascii")
+
+
+def test_client_to_server_hr(running_server):
+    host, port, out = running_server
+    send_file(host, port, SAMPLES / "sample-input-hr.bin")
+    assert wait_for_lines(out, 3) == _expected("hr")
+
+
+def test_fragmented_stream(running_server):
+    """Frameovi stižu bajt po bajt: server mora sastaviti zaglavlje i payload iz više recv()."""
+    host, port, out = running_server
+    data = (SAMPLES / "sample-input-hr.bin").read_bytes()
+    expected = _expected("hr")
+
+    with _connect(host, port) as sock:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)  # bez Nagleovog spajanja
+        for i in range(len(data)):
+            sock.sendall(data[i : i + 1])
+            if i % 3 == 2:
+                time.sleep(0.002)
+
+    assert wait_for_lines(out, expected.count(b"\n")) == expected
+
+
+def test_bad_frame_keeps_server_alive(running_server):
+    host, port, out = running_server
+
+    with _connect(host, port) as bad:
+        bad.sendall(b"\x00\x00")  # duljina 0 nije dopuštena
+        # Server nakon lošeg framea zatvara konekciju: recv vraća EOF.
+        assert bad.recv(1) == b""
+
+    with _connect(host, port) as good:
+        good.sendall(encode_frame(b"HELLO"))
+
+    assert wait_for_lines(out, 1) == b"HELLO\n"
+
+
+def test_truncated_frame_at_disconnect(running_server):
+    host, port, out = running_server
+
+    with _connect(host, port) as sock:
+        sock.sendall(b"\x00\x05AB")  # najavljeno 5 bajtova, poslana 2, pa zatvaranje
+
+    # Sljedeća konekcija mora proći; kad se njena poruka pojavi, okrnjeni frame nije
+    # ništa zapisao (FileSink piše redom, pa bi bio prije nje).
+    with _connect(host, port) as sock:
+        sock.sendall(encode_frame(b"NEXT"))
+
+    assert wait_for_lines(out, 1) == b"NEXT\n"
+
+
+@pytest.fixture
+def pg_schema_dsn():
+    """Privremena shema test_<uuid> sa tablicom iz db/schema.sql; vraća DSN koji je koristi."""
+    dsn = os.environ.get("DB_DSN")
+    if not dsn:
+        pytest.skip("DB_DSN not set, skipping PostgreSQL integration test")
+
+    schema = f"test_{uuid.uuid4().hex}"
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+        conn.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
+        conn.execute(SCHEMA_SQL.read_text(encoding="utf-8"))
+    try:
+        # search_path preko libpq opcije: PostgresSink ne treba znati za shemu.
+        yield make_conninfo(dsn, options=f"-c search_path={schema}")
+    finally:
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+def test_db_rows(tmp_path, pg_schema_dsn):
+    out = tmp_path / "out.txt"
+    with _serve([FileSink(out), PostgresSink(pg_schema_dsn)]) as (host, port):
+        send_file(host, port, SAMPLES / "sample-input-ascii.bin")
+        # PostgresSink piše nakon FileSinka za istu poruku, pa čekamo zadnji redak u bazi.
+        deadline = time.monotonic() + 5
+        with psycopg.connect(pg_schema_dsn) as conn:
+            while True:
+                rows = conn.execute(
+                    "SELECT seq_no, raw_message, msg_kind, tx_type, tx_id, amount, currency"
+                    " FROM received_message ORDER BY seq_no"
+                ).fetchall()
+                conn.rollback()  # novi snapshot u sljedećoj iteraciji
+                if len(rows) >= 3 or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.05)
+
+    assert out.read_bytes() == _expected("ascii")
+    assert rows == [
+        (1, "PAYMENT|12345|100.50|HRK", "TRANSACTION", "PAYMENT", "12345",
+         Decimal("100.50"), "HRK"),
+        (2, "REFUND|98765|42.00|EUR", "TRANSACTION", "REFUND", "98765",
+         Decimal("42.00"), "EUR"),
+        (3, "END", "CONTROL", None, None, None, None),
+    ]
+    assert rows[0][5] == Decimal("100.50")
