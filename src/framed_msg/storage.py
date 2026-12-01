@@ -1,0 +1,98 @@
+"""Parsiranje dekodiranih poruka u zapise i spremanje u izlaz (za sada datoteka)."""
+
+import re
+import threading
+import uuid
+from dataclasses import dataclass
+from decimal import Decimal
+from pathlib import Path
+from types import TracebackType
+from typing import Literal, Protocol, Self
+
+RecordKind = Literal["TRANSACTION", "CONTROL", "UNPARSED"]
+
+# Granice prate shemu u db/schema.sql: tx_type VARCHAR(32), tx_id VARCHAR(64),
+# amount NUMERIC(18, 2) => najviše 16 znamenki prije decimalne točke.
+MAX_TX_TYPE = 32
+MAX_TX_ID = 64
+# [0-9] umjesto \d: \d u Pythonu prihvaća i ne-ASCII znamenke (npr. arapske),
+# koje bi Decimal tiho prihvatio.
+_AMOUNT_RE = re.compile(r"-?[0-9]{1,16}(\.[0-9]{1,2})?")
+_CURRENCY_RE = re.compile(r"[A-Z0-9]{3}")
+
+
+@dataclass(frozen=True)
+class ParsedRecord:
+    kind: RecordKind
+    tx_type: str | None = None
+    tx_id: str | None = None
+    amount: Decimal | None = None
+    currency: str | None = None
+
+
+_UNPARSED = ParsedRecord("UNPARSED")
+
+
+def _is_field(value: str, max_len: int) -> bool:
+    """Neprazno, najviše max_len znakova, samo slova (i hrvatska) i ASCII znamenke."""
+    return 0 < len(value) <= max_len and all(c.isalpha() or c in "0123456789" for c in value)
+
+
+def parse_record(text: str) -> ParsedRecord:
+    """Razvrstava poruku na TRANSACTION, CONTROL ili UNPARSED; nikad ne baca grešku."""
+    parts = text.split("|")
+
+    if len(parts) == 1:
+        return ParsedRecord("CONTROL") if text else _UNPARSED
+
+    if len(parts) != 4:
+        return _UNPARSED
+    tx_type, tx_id, amount, currency = parts
+    if not (
+        _is_field(tx_type, MAX_TX_TYPE)
+        and _is_field(tx_id, MAX_TX_ID)
+        and _AMOUNT_RE.fullmatch(amount)
+        and _CURRENCY_RE.fullmatch(currency)
+    ):
+        return _UNPARSED
+    # Decimal iz stringa: točna vrijednost, bez float međukoraka.
+    return ParsedRecord("TRANSACTION", tx_type, tx_id, Decimal(amount), currency)
+
+
+class MessageSink(Protocol):
+    def write(self, session_id: uuid.UUID, seq_no: int, text: str) -> None: ...
+
+    def close(self) -> None: ...
+
+
+class FileSink:
+    """Dodaje jednu poruku po liniji u UTF-8 datoteku; siguran za više threadova."""
+
+    def __init__(self, path: str | Path) -> None:
+        # newline="\n": bez prevođenja u \r\n na Windowsu; "utf-8" (ne "utf-8-sig"): bez BOM-a.
+        self._file = open(path, "a", encoding="utf-8", newline="\n")
+        self._lock = threading.Lock()
+
+    def write(self, session_id: uuid.UUID, seq_no: int, text: str) -> None:
+        if "\n" in text or "\r" in text:
+            raise ValueError(
+                f"message contains line break (session {session_id}, seq {seq_no})"
+            )
+        with self._lock:
+            self._file.write(text + "\n")
+            self._file.flush()
+
+    def close(self) -> None:
+        with self._lock:
+            self._file.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self.close()
