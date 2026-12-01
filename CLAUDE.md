@@ -3,11 +3,10 @@
 Ovo je zadatak za razgovor za posao. Patrik mora razumjeti i znati obraniti svaku liniju koda.
 
 ## Podjela posla
-- `src/framed_msg/framing.py` i `tests/test_framing.py` piše Patrik. Ne mijenjaj ih
-  osim ako izričito ne zatraži. Kad ih pregledavaš, ukaži na problem i objasni ga,
-  ne piši gotovo rješenje.
-- Boilerplate (CLI argumenti, Docker, README, DESIGN, logiranje) smiješ pisati,
-  ali prije izmjene ukratko reci što ćeš promijeniti.
+- Claude smije pisati sve datoteke, uključujući `src/framed_msg/framing.py` i testove.
+- Nakon svake implementacije ukratko na hrvatskom objasni ključne odluke i rubne
+  slučajeve, tako da ih Patrik može obraniti na razgovoru.
+- Prije izmjene datoteke koja već ima implementiran kod, ukratko reci što ćeš promijeniti.
 - Nakon svake izmjene pokreni `pytest` i `ruff check .`.
 
 ## Pravila koda
