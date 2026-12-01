@@ -6,7 +6,8 @@ import os
 import socket
 from pathlib import Path
 
-from framed_msg.framing import FrameError, encode_frame, iter_frames
+from framed_msg.codec import decode_payload
+from framed_msg.framing import HEADER_SIZE, FrameError, encode_frame, iter_frames
 
 log = logging.getLogger(__name__)
 
@@ -20,12 +21,23 @@ class SendError(Exception):
 def send_file(host: str, port: int, path: Path, timeout: float = 5.0) -> int:
     """Validira cijelu datoteku, zatim šalje sve frameove; vraća broj poslanih poruka.
 
-    FrameError i greške čitanja datoteke (OSError) propagiraju prije spajanja.
-    Greške mreže se bacaju kao SendError.
+    Validacija: ispravni frameovi i payloadovi koje server prihvaća (decode_payload,
+    tj. bez CR/LF). FrameError i greške čitanja datoteke (OSError) propagiraju
+    prije spajanja. Greške mreže se bacaju kao SendError.
     """
     # Sve ili ništa: cijela datoteka mora biti ispravna prije nego išta pošaljemo.
     with path.open("rb") as f:
         payloads = list(iter_frames(f))
+
+    # Ista provjera kao na serveru: inače bi server prekinuo konekciju usred slanja,
+    # a klijent bi to prijavio kao uspjeh.
+    offset = 0
+    for payload in payloads:
+        try:
+            decode_payload(payload)
+        except ValueError as exc:
+            raise FrameError(f"invalid payload: {exc}", offset) from exc
+        offset += HEADER_SIZE + len(payload)
 
     if not payloads:
         log.warning("%s contains no frames, nothing to send", path)

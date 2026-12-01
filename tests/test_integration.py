@@ -15,8 +15,9 @@ import pytest
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
+from framed_msg.client import main as client_main
 from framed_msg.client import send_file
-from framed_msg.framing import encode_frame
+from framed_msg.framing import FrameError, encode_frame
 from framed_msg.server import create_server
 from framed_msg.server import main as server_main
 from framed_msg.storage import FileSink, MessageSink, PostgresSink
@@ -143,6 +144,27 @@ def test_port_in_use_is_rejected(running_server, tmp_path, monkeypatch):
     with _connect(host, port) as sock:
         sock.sendall(encode_frame(b"STILL-HERE"))
     assert wait_for_lines(out, 1) == b"STILL-HERE\n"
+
+
+@pytest.mark.parametrize("bad", [b"A\nB", b"A\rB"])
+def test_client_rejects_line_break_before_sending(tmp_path, bad):
+    first = encode_frame(b"OK")
+    path = tmp_path / "bad.bin"
+    path.write_bytes(first + encode_frame(bad))
+
+    # Vlastiti socket koji sluša: da se klijent spojio, konekcija bi čekala u backlogu.
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = listener.getsockname()[1]
+
+        with pytest.raises(FrameError, match="line break") as info:
+            send_file("127.0.0.1", port, path)
+        assert info.value.offset == len(first)  # pokazuje na drugi frame
+
+        assert client_main(["--port", str(port), "--input", str(path)]) == 1
+
+        listener.setblocking(False)
+        with pytest.raises(BlockingIOError):
+            listener.accept()  # nijedna konekcija: ništa nije poslano
 
 
 @pytest.fixture
