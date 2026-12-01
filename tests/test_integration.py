@@ -2,6 +2,8 @@
 
 import os
 import socket
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -20,7 +22,7 @@ from framed_msg.client import send_file
 from framed_msg.framing import FrameError, encode_frame
 from framed_msg.server import create_server
 from framed_msg.server import main as server_main
-from framed_msg.storage import FileSink, MessageSink, PostgresSink
+from framed_msg.storage import CONNECT_TIMEOUT, FileSink, MessageSink, PostgresSink
 
 ROOT = Path(__file__).resolve().parent.parent
 SAMPLES = ROOT / "samples"
@@ -175,7 +177,7 @@ def pg_schema_dsn():
         pytest.skip("DB_DSN not set, skipping PostgreSQL integration test")
 
     schema = f"test_{uuid.uuid4().hex}"
-    with psycopg.connect(dsn, autocommit=True) as conn:
+    with psycopg.connect(dsn, autocommit=True, connect_timeout=CONNECT_TIMEOUT) as conn:
         conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
         conn.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
         conn.execute(SCHEMA_SQL.read_text(encoding="utf-8"))
@@ -183,7 +185,7 @@ def pg_schema_dsn():
         # search_path preko libpq opcije: PostgresSink ne treba znati za shemu.
         yield make_conninfo(dsn, options=f"-c search_path={schema}")
     finally:
-        with psycopg.connect(dsn, autocommit=True) as conn:
+        with psycopg.connect(dsn, autocommit=True, connect_timeout=CONNECT_TIMEOUT) as conn:
             conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
 
 
@@ -193,7 +195,7 @@ def test_db_rows(tmp_path, pg_schema_dsn):
         send_file(host, port, SAMPLES / "sample-input-ascii.bin")
         # PostgresSink piše nakon FileSinka za istu poruku, pa čekamo zadnji redak u bazi.
         deadline = time.monotonic() + 5
-        with psycopg.connect(pg_schema_dsn) as conn:
+        with psycopg.connect(pg_schema_dsn, connect_timeout=CONNECT_TIMEOUT) as conn:
             while True:
                 rows = conn.execute(
                     "SELECT seq_no, raw_message, msg_kind, tx_type, tx_id, amount, currency"
@@ -213,3 +215,42 @@ def test_db_rows(tmp_path, pg_schema_dsn):
         (3, "END", "CONTROL", None, None, None, None),
     ]
     assert rows[0][5] == Decimal("100.50")
+
+
+def _closed_port() -> int:
+    """Port na kojem (najvjerojatnije) nitko ne sluša: OS ga dodijeli, a mi ga odmah pustimo."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+# Najgori slučaj je "localhost" na Windowsu: 2 adrese x CONNECT_TIMEOUT (8 s).
+SERVER_START_DEADLINE = 15
+
+
+@pytest.mark.parametrize("db_host", ["127.0.0.1", "localhost"])
+def test_server_exits_when_db_unreachable(tmp_path, db_host):
+    """Nedostupna baza: server ne visi, nego brzo završi s kodom 2 i jasnom porukom."""
+    port = _closed_port()
+    dsn = f"postgresql://app:secret@{db_host}:{port}/messages"
+    cmd = [
+        sys.executable, "-m", "framed_msg.server",
+        "--host", "127.0.0.1", "--port", "0",
+        "--output", str(tmp_path / "out.txt"),
+        "--db-dsn", dsn,
+    ]
+
+    start = time.monotonic()
+    try:
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=SERVER_START_DEADLINE
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"server still running after {SERVER_START_DEADLINE}s with {db_host}:{port}")
+    elapsed = time.monotonic() - start
+
+    assert result.returncode == 2, result.stderr
+    assert f"cannot connect to database at {db_host}:{port}/messages" in result.stderr
+    assert "server not started" in result.stderr
+    assert "secret" not in result.stderr  # lozinka se ne logira
+    assert elapsed < 2 * CONNECT_TIMEOUT + 3  # cilj: ~10 s i u najgorem slučaju

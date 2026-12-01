@@ -11,6 +11,7 @@ from types import TracebackType
 from typing import Literal, Protocol, Self
 
 import psycopg
+from psycopg.conninfo import conninfo_to_dict
 
 log = logging.getLogger(__name__)
 
@@ -112,6 +113,23 @@ _INSERT_SQL = """
 """
 
 
+# Sekunde po adresi. Na Windowsu libpq ne primijeti odbijenu konekciju (nitko ne sluša
+# na portu), nego čeka cijeli timeout; bez njega bi čekao zauvijek. "localhost" daje
+# dvije adrese (::1 i 127.0.0.1), pa je najgori slučaj 2 x 4 s = 8 s.
+CONNECT_TIMEOUT = 4
+
+
+def describe_dsn(dsn: str) -> str:
+    """Vraća "host:port/baza" iz DSN-a, bez lozinke; za poruke grešaka i logove."""
+    try:
+        params = conninfo_to_dict(dsn)
+    except psycopg.ProgrammingError:
+        return "(invalid DSN)"
+    host = params.get("host") or "(default host)"
+    port = params.get("port") or "5432"
+    return f"{host}:{port}/{params.get('dbname') or '(default db)'}"
+
+
 class PostgresSink:
     """Sprema svaku poruku kao red u received_message; siguran za više threadova.
 
@@ -119,7 +137,7 @@ class PostgresSink:
     osigurava da je u jednom trenutku koristi samo jedan thread.
     """
 
-    def __init__(self, dsn: str, connect_timeout: int = 5) -> None:
+    def __init__(self, dsn: str, connect_timeout: int = CONNECT_TIMEOUT) -> None:
         # Baca psycopg.OperationalError ako se ne može spojiti; pozivatelj odlučuje što dalje.
         self._conn = psycopg.connect(dsn, autocommit=True, connect_timeout=connect_timeout)
         self._lock = threading.Lock()

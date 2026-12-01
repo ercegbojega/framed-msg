@@ -11,7 +11,13 @@ import pytest
 
 from framed_msg.codec import decode_payload
 from framed_msg.framing import iter_frames
-from framed_msg.storage import FileSink, ParsedRecord, PostgresSink, parse_record
+from framed_msg.storage import (
+    CONNECT_TIMEOUT,
+    FileSink,
+    ParsedRecord,
+    PostgresSink,
+    parse_record,
+)
 
 SAMPLES = Path(__file__).resolve().parent.parent / "samples"
 
@@ -120,7 +126,7 @@ def test_postgres_sink_inserts_rows(pg_dsn, caplog):
             for r in caplog.records
         )
 
-        with psycopg.connect(pg_dsn) as conn:
+        with psycopg.connect(pg_dsn, connect_timeout=CONNECT_TIMEOUT) as conn:
             rows = conn.execute(
                 "SELECT seq_no, raw_message, msg_kind, tx_type, tx_id, amount, currency"
                 " FROM received_message WHERE session_id = %s ORDER BY seq_no",
@@ -135,5 +141,5 @@ def test_postgres_sink_inserts_rows(pg_dsn, caplog):
         ]
         assert isinstance(rows[0][5], Decimal)  # NUMERIC se vraća kao Decimal, ne float
     finally:
-        with psycopg.connect(pg_dsn, autocommit=True) as conn:
+        with psycopg.connect(pg_dsn, autocommit=True, connect_timeout=CONNECT_TIMEOUT) as conn:
             conn.execute("DELETE FROM received_message WHERE session_id = %s", (session_id,))

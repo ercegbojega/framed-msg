@@ -11,7 +11,13 @@ import psycopg
 
 from framed_msg.codec import decode_payload
 from framed_msg.framing import FrameError, iter_frames
-from framed_msg.storage import FileSink, MessageSink, PostgresSink
+from framed_msg.storage import (
+    CONNECT_TIMEOUT,
+    FileSink,
+    MessageSink,
+    PostgresSink,
+    describe_dsn,
+)
 
 log = logging.getLogger(__name__)
 
@@ -139,8 +145,14 @@ def main(argv: list[str] | None = None) -> int:
         try:
             sinks.append(PostgresSink(args.db_dsn))
         except psycopg.Error as exc:
-            # DSN se ne logira jer sadrži lozinku; psycopg u poruci navodi host i port.
-            log.error("cannot connect to database, server not started: %s", exc)
+            # Cijeli DSN se ne logira jer sadrži lozinku; describe_dsn je bez nje.
+            log.error(
+                "cannot connect to database at %s (timeout %ds per address), "
+                "server not started: %s",
+                describe_dsn(args.db_dsn),
+                CONNECT_TIMEOUT,
+                exc,
+            )
             for sink in sinks:
                 sink.close()
             return 2

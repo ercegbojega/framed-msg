@@ -41,6 +41,10 @@
 - **Port binding is exclusive on Windows** (`SO_EXCLUSIVEADDRUSE`), because there
   `SO_REUSEADDR` lets a second server bind a port already in use. Elsewhere
   `SO_REUSEADDR` stays, for a fast restart.
+- **Database connect timeout is 4 s per address**, because on Windows libpq does
+  not notice a refused connection and waits for the whole timeout (without one,
+  forever), so with `localhost` (`::1`, then `127.0.0.1`) a server whose database
+  is unreachable exits with code 2 after at most about 8 s.
 - **The database connection is not re-established.** If PostgreSQL restarts,
   every insert fails and is logged until the server is restarted.
 
