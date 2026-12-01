@@ -26,6 +26,10 @@ MAX_TX_ID = 64
 _AMOUNT_RE = re.compile(r"-?[0-9]{1,16}(\.[0-9]{1,2})?")
 _CURRENCY_RE = re.compile(r"[A-Z0-9]{3}")
 
+# Jedine poznate kontrolne poruke (točno, osjetljivo na velika/mala slova). Sve ostalo
+# bez "|" je UNPARSED, da se neispravna transakcija ne bi tiho spremila kao kontrolna.
+CONTROL_MESSAGES = frozenset({"END", "KRAJ"})
+
 
 @dataclass(frozen=True)
 class ParsedRecord:
@@ -46,11 +50,10 @@ def _is_field(value: str, max_len: int) -> bool:
 
 def parse_record(text: str) -> ParsedRecord:
     """Razvrstava poruku na TRANSACTION, CONTROL ili UNPARSED; nikad ne baca grešku."""
+    if text in CONTROL_MESSAGES:
+        return ParsedRecord("CONTROL")
+
     parts = text.split("|")
-
-    if len(parts) == 1:
-        return ParsedRecord("CONTROL") if text else _UNPARSED
-
     if len(parts) != 4:
         return _UNPARSED
     tx_type, tx_id, amount, currency = parts

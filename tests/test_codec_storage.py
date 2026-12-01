@@ -73,6 +73,10 @@ def test_parse_control(text):
         "PAYMENT||100|HRK",  # prazan tx_id
         "PAYMENT|1|١٠٠|HRK",  # ne-ASCII znamenke
         "PAYMENT|1|12345678901234567|HRK",  # više od 16 znamenki
+        "HELLO",  # bez "|", ali nije poznata kontrolna poruka
+        "PAYMENT 12345 100.50 HRK",  # transakcija bez separatora
+        "end",  # kontrolne poruke su osjetljive na velika/mala slova
+        " END",
     ],
 )
 def test_parse_unparsed(text):
