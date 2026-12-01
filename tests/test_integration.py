@@ -75,16 +75,108 @@ def _expected(name: str) -> bytes:
     return (SAMPLES / f"expected-{name}.txt").read_bytes()
 
 
-def test_client_to_server_ascii(running_server):
+@pytest.mark.parametrize("name", ["ascii", "hr"])
+def test_client_to_server(running_server, name):
     host, port, out = running_server
-    send_file(host, port, SAMPLES / "sample-input-ascii.bin")
-    assert wait_for_lines(out, 3) == _expected("ascii")
+    expected = _expected(name)
+
+    sent = send_file(host, port, SAMPLES / f"sample-input-{name}.bin")
+
+    assert sent == expected.count(b"\n")
+    assert wait_for_lines(out, sent) == expected
 
 
-def test_client_to_server_hr(running_server):
-    host, port, out = running_server
-    send_file(host, port, SAMPLES / "sample-input-hr.bin")
-    assert wait_for_lines(out, 3) == _expected("hr")
+class RecordingSink:
+    """Pamti (session_id, seq_no, text) za svaku poruku; seq_no nije vidljiv u datoteci."""
+
+    def __init__(self) -> None:
+        self.records: list[tuple[uuid.UUID, int, str]] = []
+        self._lock = threading.Lock()
+
+    def write(self, session_id: uuid.UUID, seq_no: int, text: str) -> None:
+        with self._lock:
+            self.records.append((session_id, seq_no, text))
+
+    def close(self) -> None:
+        pass
+
+
+def test_two_concurrent_clients(tmp_path):
+    n = 300
+    clients = ("A", "B")
+    out = tmp_path / "out.txt"
+    recorder = RecordingSink()
+    frames = {
+        c: [encode_frame(f"{c}|{i:04d}|ČŽ".encode("iso-8859-2")) for i in range(n)]
+        for c in clients
+    }
+
+    with _serve([FileSink(out), recorder]) as (host, port):
+        socks = {c: _connect(host, port) for c in clients}
+        try:
+            # Obje sesije su sigurno istodobno otvorene i aktivne prije ostatka slanja.
+            for c in clients:
+                socks[c].sendall(frames[c][0])
+            deadline = time.monotonic() + 5
+            while len(recorder.records) < 2:
+                assert time.monotonic() < deadline, "both sessions should be active"
+                time.sleep(0.01)
+
+            barrier = threading.Barrier(len(clients))
+            errors: list[BaseException] = []
+
+            def run(c: str) -> None:
+                try:
+                    barrier.wait(timeout=5)
+                    for frame in frames[c][1:]:  # frame po frame: više prilika za ispreplitanje
+                        socks[c].sendall(frame)
+                except BaseException as exc:  # greška iz threada mora oboriti test
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=run, args=(c,)) for c in clients]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=10)
+            assert not errors
+        finally:
+            for sock in socks.values():
+                sock.close()
+        data = wait_for_lines(out, 2 * n)
+
+    # Svaka linija je cijela poruka (nema ispreplitanja unutar linije), svaka točno jednom.
+    lines = data.decode("utf-8").splitlines()
+    expected = {f"{c}|{i:04d}|ČŽ" for c in clients for i in range(n)}
+    assert len(lines) == 2 * n
+    assert set(lines) == expected
+
+    # Po sesiji: jedan klijent, seq_no 1..n bez rupa, poruke redom kako su poslane.
+    sessions: dict[uuid.UUID, list[tuple[int, str]]] = {}
+    for session_id, seq_no, text in recorder.records:
+        sessions.setdefault(session_id, []).append((seq_no, text))
+    assert len(sessions) == 2
+    for records in sessions.values():
+        client = records[0][1][0]
+        assert records == [(i + 1, f"{client}|{i:04d}|ČŽ") for i in range(n)]
+
+
+def test_idle_timeout_closes_connection(tmp_path):
+    out = tmp_path / "out.txt"
+    server, port = _start([FileSink(out)], idle_timeout=0.3)
+    try:
+        with _connect("127.0.0.1", port) as sock:
+            sock.sendall(encode_frame(b"BEFORE-IDLE"))
+            start = time.monotonic()
+            # Klijent šuti; server nakon 0.3 s neaktivnosti zatvara konekciju (EOF).
+            assert sock.recv(1) == b""
+            assert time.monotonic() - start < 3
+        assert wait_for_lines(out, 1) == b"BEFORE-IDLE\n"  # poruka prije timeouta je sačuvana
+        _wait_active(server, 0)
+    finally:
+        server.shutdown()
+        server.close_gracefully(1)
+        for sink in server.sinks:
+            sink.close()
 
 
 def test_fragmented_stream(running_server):
